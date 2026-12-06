@@ -108,7 +108,7 @@ fn prefers_publisher_name_readings_across_chapters() -> Result<()> {
         ),
     )?;
     let options = Options {
-        prefer_book_name_readings: true,
+        reuse_book_readings: true,
         ..options_without_optional_changes()
     };
     let converted = converter()?.convert_epub(&epub, options)?;
@@ -199,7 +199,7 @@ fn read_chapter(epub: &[u8], path: &str) -> Result<String> {
 
 fn options_without_optional_changes() -> Options<'static> {
     Options {
-        prefer_book_name_readings: false,
+        reuse_book_readings: false,
         highlight_injected: false,
         new_identifier: false,
         ..Options::default()

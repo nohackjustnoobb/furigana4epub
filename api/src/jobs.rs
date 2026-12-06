@@ -30,7 +30,8 @@ pub enum Status {
 #[serde(default, deny_unknown_fields)]
 pub struct JobOptions {
     pub override_existing: bool,
-    pub prefer_book_name_readings: bool,
+    #[serde(alias = "prefer_book_name_readings")]
+    pub reuse_book_readings: bool,
     pub highlight_injected: bool,
     pub highlight_color: Option<String>,
     pub new_identifier: bool,
@@ -43,7 +44,7 @@ impl Default for JobOptions {
         let options = Options::default();
         Self {
             override_existing: options.override_existing,
-            prefer_book_name_readings: options.prefer_book_name_readings,
+            reuse_book_readings: options.reuse_book_readings,
             highlight_injected: options.highlight_injected,
             highlight_color: options.highlight_color.map(str::to_owned),
             new_identifier: options.new_identifier,

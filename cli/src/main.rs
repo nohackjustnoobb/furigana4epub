@@ -29,8 +29,7 @@ Options:
   --dictionary <PATH>      Use a local Sudachi V1 dictionary instead of the default.
   --ignore-wordlist <LIST> Skip words from a shared list (e.g. jlpt/n1) or custom file. Repeatable.
   --override-existing      Replace existing ruby when Sudachi can read its entire base.
-  --prefer-book-name-readings
-                           Reuse the book's furigana for person and place names.
+  --reuse-book-readings    Reuse the book's furigana for names and unlisted words.
   --highlight-injected     Color the furigana added by the converter.
   --highlight-color <HEX>  Highlight generated furigana with a CSS hex color such as #2563eb.
   --new-identifier         Generate a new primary EPUB identifier.
@@ -64,7 +63,7 @@ fn run() -> Result<()> {
     let mut identifier = None;
     let mut highlight_color = None;
     let mut options = Options {
-        prefer_book_name_readings: false,
+        reuse_book_readings: false,
         highlight_injected: false,
         new_identifier: false,
         ..Options::default()
@@ -87,7 +86,9 @@ fn run() -> Result<()> {
                 wordlists.push(option_value(&mut args, "--ignore-wordlist")?)
             }
             Some("--override-existing") => options.override_existing = true,
-            Some("--prefer-book-name-readings") => options.prefer_book_name_readings = true,
+            Some("--reuse-book-readings" | "--prefer-book-name-readings") => {
+                options.reuse_book_readings = true
+            }
             Some("--highlight-injected") => options.highlight_injected = true,
             Some("--highlight-color") => {
                 highlight_color = Some(
@@ -160,10 +161,10 @@ fn run() -> Result<()> {
     } else {
         "Preserve"
     };
-    let name_readings = if options.prefer_book_name_readings {
-        "Prefer book readings"
+    let book_readings = if options.reuse_book_readings {
+        "Use for names and unlisted words"
     } else {
-        "Dictionary"
+        "Off"
     };
     let highlighting = match options.highlight_color {
         Some(color) => format!("On ({color})"),
@@ -192,7 +193,7 @@ fn run() -> Result<()> {
 Options used
   Dictionary     {dictionary}
   Existing ruby  {existing_ruby}
-  Name readings  {name_readings}
+  Book readings  {book_readings}
   Highlighting   {highlighting}
   Identifier     {identifier}
   Ignored lists  {wordlists}",

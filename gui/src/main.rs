@@ -70,7 +70,7 @@ struct Converter {
     theme_preference: ThemePreference,
     input: Option<PathBuf>,
     override_existing: bool,
-    prefer_book_name_readings: bool,
+    reuse_book_readings: bool,
     highlight: bool,
     color: Entity<InputState>,
     identifier: Identifier,
@@ -96,7 +96,7 @@ impl Converter {
             theme_preference,
             input: None,
             override_existing: options.override_existing,
-            prefer_book_name_readings: options.prefer_book_name_readings,
+            reuse_book_readings: options.reuse_book_readings,
             highlight: options.highlight_injected,
             color: cx.new(|cx| InputState::new(window, cx).placeholder("#c2410c")),
             identifier: if options.new_identifier {
@@ -237,7 +237,7 @@ impl Converter {
             return;
         };
         let override_existing = self.override_existing;
-        let prefer_book_name_readings = self.prefer_book_name_readings;
+        let reuse_book_readings = self.reuse_book_readings;
         let highlight_injected = self.highlight;
         let color = self.color.read(cx).value();
         let identifier = self.identifier;
@@ -260,7 +260,7 @@ impl Converter {
                 &input,
                 Options {
                     override_existing,
-                    prefer_book_name_readings,
+                    reuse_book_readings,
                     highlight_injected,
                     highlight_color: (highlight_injected && !color.is_empty()).then_some(color),
                     new_identifier: identifier == Identifier::Generate,
@@ -460,12 +460,12 @@ impl Converter {
                     })),
             )
             .child(
-                Checkbox::new("prefer-book-name-readings")
-                    .label("Prefer book readings for person and place names")
-                    .checked(self.prefer_book_name_readings)
+                Checkbox::new("reuse-book-readings")
+                    .label("Reuse book furigana for names and unlisted words")
+                    .checked(self.reuse_book_readings)
                     .disabled(busy)
                     .on_change(cx.listener(|view, checked, _, cx| {
-                        view.prefer_book_name_readings = *checked;
+                        view.reuse_book_readings = *checked;
                         cx.notify();
                     })),
             )

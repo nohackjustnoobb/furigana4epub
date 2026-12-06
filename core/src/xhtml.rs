@@ -1,4 +1,4 @@
-mod names;
+mod book_readings;
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -11,7 +11,7 @@ use sudachi::dic::dictionary::JapaneseDictionary;
 
 use crate::{Edit, Options, apply_edits, closing_tag, is_kanji, parse_xml};
 
-pub(super) use names::NameReadings;
+pub(super) use book_readings::BookReadings;
 
 const XHTML: &str = "http://www.w3.org/1999/xhtml";
 const RUBY_CLASS: &str = "furigana4epub";
@@ -49,7 +49,7 @@ pub(super) fn annotate(
     tokenizer: &Tokenizer<'_>,
     ignored_words: &HashSet<String>,
     override_existing: bool,
-    name_readings: Option<&NameReadings>,
+    book_readings: Option<&BookReadings>,
     highlight: Option<&str>,
 ) -> Result<Option<String>> {
     let doc = parse_xml(source)?;
@@ -61,7 +61,7 @@ pub(super) fn annotate(
         tokenizer,
         ignored_words,
         override_existing,
-        name_readings,
+        book_readings,
     };
     let mut edits = Vec::new();
     let annotated = chapter
@@ -125,7 +125,7 @@ struct Chapter<'a> {
     tokenizer: &'a Tokenizer<'a>,
     ignored_words: &'a HashSet<String>,
     override_existing: bool,
-    name_readings: Option<&'a NameReadings>,
+    book_readings: Option<&'a BookReadings>,
 }
 
 #[derive(Default)]
@@ -175,11 +175,12 @@ impl Chapter<'_> {
                 "ruby" => {
                     if replacing_ruby {
                         coverage.unread_kanji = true;
-                    } else if self.override_existing
-                        && !is_generated_ruby(node)
-                        && !(self.name_readings.is_some()
-                            && names::has_publisher_name_reading(node, self.tokenizer)?)
-                    {
+                    } else if self.override_existing && !is_generated_ruby(node) {
+                        if let Some(readings) = self.book_readings
+                            && readings.preserves(node, self.tokenizer)?
+                        {
+                            continue;
+                        }
                         let mut replacement = Vec::new();
                         let base = self.annotate_children(node, true, &mut replacement)?;
                         if base.annotated && !base.unread_kanji {
@@ -253,11 +254,11 @@ impl Chapter<'_> {
                     continue;
                 }
                 let dictionary_reading;
-                let parts = if let Some((name_end, reading)) = self
-                    .name_readings
-                    .and_then(|names| names.preferred(chunk, &morphemes, index, self.ignored_words))
-                {
-                    Some(vec![(0..name_end - start, reading)])
+                let parts = if let Some((book_end, reading)) =
+                    self.book_readings.and_then(|readings| {
+                        readings.preferred(chunk, &morphemes, index, self.ignored_words)
+                    }) {
+                    Some(vec![(0..book_end - start, reading)])
                 } else {
                     let surface = &chunk[start..end];
                     if morpheme.is_oov()
