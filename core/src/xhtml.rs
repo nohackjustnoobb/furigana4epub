@@ -1,3 +1,5 @@
+mod names;
+
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -9,11 +11,14 @@ use sudachi::dic::dictionary::JapaneseDictionary;
 
 use crate::{Edit, Options, apply_edits, closing_tag, is_kanji, parse_xml};
 
+pub(super) use names::NameReadings;
+
 const XHTML: &str = "http://www.w3.org/1999/xhtml";
 const RUBY_CLASS: &str = "furigana4epub";
 const DEFAULT_HIGHLIGHT_COLOR: &str = "#c2410c";
 const HIGHLIGHT_PREFIX: &str = "ruby.furigana4epub > rt { color: ";
 const HIGHLIGHT_SUFFIX: &str = "; }";
+const MAX_TOKENIZER_INPUT: usize = 16 * 1024;
 
 type Tokenizer<'a> = StatelessTokenizer<&'a JapaneseDictionary>;
 
@@ -44,24 +49,19 @@ pub(super) fn annotate(
     tokenizer: &Tokenizer<'_>,
     ignored_words: &HashSet<String>,
     override_existing: bool,
+    name_readings: Option<&NameReadings>,
     highlight: Option<&str>,
 ) -> Result<Option<String>> {
     let doc = parse_xml(source)?;
     let html = doc.root_element();
-    ensure!(
-        html.has_tag_name((XHTML, "html")),
-        "expected an XHTML document"
-    );
-    let body = html
-        .children()
-        .find(|node| node.has_tag_name((XHTML, "body")))
-        .context("XHTML document has no body")?;
+    let body = xhtml_body(html)?;
 
     let chapter = Chapter {
         source,
         tokenizer,
         ignored_words,
         override_existing,
+        name_readings,
     };
     let mut edits = Vec::new();
     let annotated = chapter
@@ -110,11 +110,22 @@ pub(super) fn annotate(
     Ok(Some(apply_edits(source, edits)?))
 }
 
+fn xhtml_body<'a, 'input>(html: Node<'a, 'input>) -> Result<Node<'a, 'input>> {
+    ensure!(
+        html.has_tag_name((XHTML, "html")),
+        "expected an XHTML document"
+    );
+    html.children()
+        .find(|node| node.has_tag_name((XHTML, "body")))
+        .context("XHTML document has no body")
+}
+
 struct Chapter<'a> {
     source: &'a str,
     tokenizer: &'a Tokenizer<'a>,
     ignored_words: &'a HashSet<String>,
     override_existing: bool,
+    name_readings: Option<&'a NameReadings>,
 }
 
 #[derive(Default)]
@@ -164,7 +175,11 @@ impl Chapter<'_> {
                 "ruby" => {
                     if replacing_ruby {
                         coverage.unread_kanji = true;
-                    } else if self.override_existing && !is_generated_ruby(node) {
+                    } else if self.override_existing
+                        && !is_generated_ruby(node)
+                        && !(self.name_readings.is_some()
+                            && names::has_publisher_name_reading(node, self.tokenizer)?)
+                    {
                         let mut replacement = Vec::new();
                         let base = self.annotate_children(node, true, &mut replacement)?;
                         if base.annotated && !base.unread_kanji {
@@ -220,7 +235,7 @@ impl Chapter<'_> {
         let mut annotated = 0;
         while !text.is_empty() {
             // Sudachi has a byte limit per input. Prefer sentence boundaries on large text nodes.
-            let mut end = text.floor_char_boundary(16 * 1024);
+            let mut end = text.floor_char_boundary(MAX_TOKENIZER_INPUT);
             if end < text.len() {
                 end = text[..end]
                     .rmatch_indices(['。', '！', '？', '\n'])
@@ -231,20 +246,30 @@ impl Chapter<'_> {
             text = rest;
             let morphemes = self.tokenizer.tokenize(chunk, Mode::C, false)?;
             let mut cursor = 0;
-            for morpheme in morphemes.iter() {
+            for (index, morpheme) in morphemes.iter().enumerate() {
                 let start = morpheme.begin();
                 let end = morpheme.end();
-                if start < cursor || start >= end || morpheme.is_oov() {
+                if start < cursor || start >= end {
                     continue;
                 }
-                let surface = &chunk[start..end];
-                if self.ignored_words.contains(surface)
-                    || self.ignored_words.contains(morpheme.dictionary_form())
+                let dictionary_reading;
+                let parts = if let Some((name_end, reading)) = self
+                    .name_readings
+                    .and_then(|names| names.preferred(chunk, &morphemes, index, self.ignored_words))
                 {
-                    continue;
-                }
-                let reading = hiragana(morpheme.reading_form());
-                if let Some(parts) = kanji_readings(surface, &reading) {
+                    Some(vec![(0..name_end - start, reading)])
+                } else {
+                    let surface = &chunk[start..end];
+                    if morpheme.is_oov()
+                        || self.ignored_words.contains(surface)
+                        || self.ignored_words.contains(morpheme.dictionary_form())
+                    {
+                        continue;
+                    }
+                    dictionary_reading = hiragana(morpheme.reading_form());
+                    kanji_readings(surface, &dictionary_reading)
+                };
+                if let Some(parts) = parts {
                     for (range, reading) in parts {
                         let base = &chunk[start + range.start..start + range.end];
                         escape_text(&chunk[cursor..start + range.start], &mut output);
@@ -254,7 +279,7 @@ impl Chapter<'_> {
                         escape_text(reading, &mut output);
                         output.push_str("</rt></ruby>");
                         cursor = start + range.end;
-                        annotated += base.chars().count();
+                        annotated += base.chars().filter(|&ch| is_kanji(ch)).count();
                     }
                 }
             }
@@ -291,6 +316,13 @@ fn hiragana(text: &str) -> String {
         .collect()
 }
 
+fn is_kana_reading(reading: &str) -> bool {
+    !reading.is_empty()
+        && reading
+            .chars()
+            .all(|ch| matches!(ch, 'ぁ'..='ゖ' | 'ゝ' | 'ゞ' | 'ー'))
+}
+
 fn kanji_readings<'a>(surface: &str, reading: &'a str) -> Option<Vec<(Range<usize>, &'a str)>> {
     let mut runs = Vec::new();
     let mut start = None;
@@ -307,10 +339,7 @@ fn kanji_readings<'a>(surface: &str, reading: &'a str) -> Option<Vec<(Range<usiz
 
     let first = runs.first()?;
     let last = runs.last()?;
-    if !reading
-        .chars()
-        .all(|ch| matches!(ch, 'ぁ'..='ゖ' | 'ゝ' | 'ゞ' | 'ー'))
-    {
+    if !is_kana_reading(reading) {
         return None;
     }
     let mut rest = reading

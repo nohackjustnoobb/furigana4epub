@@ -29,9 +29,10 @@ export function ConvertPage() {
   const [wordlistError, setWordlistError] = useState(false)
   const [ignored, setIgnored] = useState<string[]>([])
   const [replaceExisting, setReplaceExisting] = useState(false)
-  const [highlight, setHighlight] = useState(false)
+  const [preferBookNameReadings, setPreferBookNameReadings] = useState(true)
+  const [highlight, setHighlight] = useState(true)
   const [color, setColor] = useState("#c2410c")
-  const [newIdentifier, setNewIdentifier] = useState(false)
+  const [newIdentifier, setNewIdentifier] = useState(true)
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState("")
 
@@ -71,6 +72,7 @@ export function ConvertPage() {
     try {
       const job = await convertBook(book, wordlist, {
         override_existing: replaceExisting,
+        prefer_book_name_readings: preferBookNameReadings,
         highlight_injected: highlight,
         highlight_color: highlight ? color : undefined,
         new_identifier: newIdentifier,
@@ -159,6 +161,16 @@ export function ConvertPage() {
                       />
                       <Label htmlFor="replace-existing">
                         Replace existing furigana
+                      </Label>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <Checkbox
+                        id="prefer-book-name-readings"
+                        checked={preferBookNameReadings}
+                        onCheckedChange={setPreferBookNameReadings}
+                      />
+                      <Label htmlFor="prefer-book-name-readings">
+                        Prefer book readings for person and place names
                       </Label>
                     </div>
                     <div className="flex flex-wrap items-center gap-2.5">

@@ -69,16 +69,17 @@ To remove the shared dictionary and JLPT wordlists, run `furigana4epub remove-di
 
 ### Options
 
-| Option                     | Effect                                                                                               |
-| -------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `--dictionary <PATH>`      | Use a local Sudachi V1 dictionary in place of the shared default.                                    |
-| `--ignore-wordlist <LIST>` | Skip words from a shared or custom wordlist. Repeat to combine lists.                                |
-| `--override-existing`      | Replace existing ruby when Sudachi can read its entire base. By default, existing ruby is preserved. |
-| `--highlight-injected`     | Highlight the generated furigana in the default color, `#c2410c`.                                    |
-| `--highlight-color <HEX>`  | Highlight the generated furigana in a CSS hex color such as `#2563eb`.                               |
-| `--new-identifier`         | Generate a new primary EPUB identifier.                                                              |
-| `--identifier <VALUE>`     | Set the primary EPUB identifier explicitly. Takes precedence over `--new-identifier`.                |
-| `-h`, `--help`             | Show command-line help.                                                                              |
+| Option                        | Effect                                                                                               |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `--dictionary <PATH>`         | Use a local Sudachi V1 dictionary in place of the shared default.                                    |
+| `--ignore-wordlist <LIST>`    | Skip words from a shared or custom wordlist. Repeat to combine lists.                                |
+| `--override-existing`         | Replace existing ruby when Sudachi can read its entire base. By default, existing ruby is preserved. |
+| `--prefer-book-name-readings` | Reuse the book's furigana for person and place names.                                                |
+| `--highlight-injected`        | Highlight the generated furigana in the default color, `#c2410c`.                                    |
+| `--highlight-color <HEX>`     | Highlight the generated furigana in a CSS hex color such as `#2563eb`.                               |
+| `--new-identifier`            | Generate a new primary EPUB identifier.                                                              |
+| `--identifier <VALUE>`        | Set the primary EPUB identifier explicitly. Takes precedence over `--new-identifier`.                |
+| `-h`, `--help`                | Show command-line help.                                                                              |
 
 The original identifier is preserved by default. Changing it requires an EPUB without encrypted or obfuscated resources.
 
@@ -112,7 +113,7 @@ curl -fsS "$API_URL/jobs/$JOB_ID"
 curl -fsS -o book.furigana.epub "$API_URL/jobs/$JOB_ID/download"
 ```
 
-Job options are `override_existing`, `highlight_injected`, `highlight_color`, `new_identifier`, `identifier`, and `ignore_wordlists`. Use IDs from `GET /wordlists` in `ignore_wordlists`. If provided, `size_bytes` must match the upload exactly.
+Job options are `override_existing`, `prefer_book_name_readings`, `highlight_injected`, `highlight_color`, `new_identifier`, `identifier`, and `ignore_wordlists`. Use IDs from `GET /wordlists` in `ignore_wordlists`. If provided, `size_bytes` must match the upload exactly.
 
 An uploaded wordlist applies to that job alongside any installed lists selected in `ignore_wordlists`.
 

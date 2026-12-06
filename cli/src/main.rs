@@ -29,6 +29,8 @@ Options:
   --dictionary <PATH>      Use a local Sudachi V1 dictionary instead of the default.
   --ignore-wordlist <LIST> Skip words from a shared list (e.g. jlpt/n1) or custom file. Repeatable.
   --override-existing      Replace existing ruby when Sudachi can read its entire base.
+  --prefer-book-name-readings
+                           Reuse the book's furigana for person and place names.
   --highlight-injected     Color the furigana added by the converter.
   --highlight-color <HEX>  Highlight generated furigana with a CSS hex color such as #2563eb.
   --new-identifier         Generate a new primary EPUB identifier.
@@ -61,7 +63,12 @@ fn run() -> Result<()> {
     let mut wordlists = Vec::new();
     let mut identifier = None;
     let mut highlight_color = None;
-    let mut options = Options::default();
+    let mut options = Options {
+        prefer_book_name_readings: false,
+        highlight_injected: false,
+        new_identifier: false,
+        ..Options::default()
+    };
 
     while let Some(arg) = args.next() {
         if positional_only || !arg.as_encoded_bytes().starts_with(b"-") {
@@ -80,6 +87,7 @@ fn run() -> Result<()> {
                 wordlists.push(option_value(&mut args, "--ignore-wordlist")?)
             }
             Some("--override-existing") => options.override_existing = true,
+            Some("--prefer-book-name-readings") => options.prefer_book_name_readings = true,
             Some("--highlight-injected") => options.highlight_injected = true,
             Some("--highlight-color") => {
                 highlight_color = Some(
@@ -152,6 +160,11 @@ fn run() -> Result<()> {
     } else {
         "Preserve"
     };
+    let name_readings = if options.prefer_book_name_readings {
+        "Prefer book readings"
+    } else {
+        "Dictionary"
+    };
     let highlighting = match options.highlight_color {
         Some(color) => format!("On ({color})"),
         None if options.highlight_injected => "On".to_owned(),
@@ -179,6 +192,7 @@ fn run() -> Result<()> {
 Options used
   Dictionary     {dictionary}
   Existing ruby  {existing_ruby}
+  Name readings  {name_readings}
   Highlighting   {highlighting}
   Identifier     {identifier}
   Ignored lists  {wordlists}",

@@ -70,6 +70,7 @@ struct Converter {
     theme_preference: ThemePreference,
     input: Option<PathBuf>,
     override_existing: bool,
+    prefer_book_name_readings: bool,
     highlight: bool,
     color: Entity<InputState>,
     identifier: Identifier,
@@ -90,13 +91,19 @@ impl Converter {
         })
         .detach();
 
+        let options = Options::default();
         let mut converter = Self {
             theme_preference,
             input: None,
-            override_existing: false,
-            highlight: false,
+            override_existing: options.override_existing,
+            prefer_book_name_readings: options.prefer_book_name_readings,
+            highlight: options.highlight_injected,
             color: cx.new(|cx| InputState::new(window, cx).placeholder("#c2410c")),
-            identifier: Identifier::Keep,
+            identifier: if options.new_identifier {
+                Identifier::Generate
+            } else {
+                Identifier::Keep
+            },
             custom_identifier: cx
                 .new(|cx| InputState::new(window, cx).placeholder("urn:example:my-book")),
             wordlists: Wordlists::default(),
@@ -230,6 +237,7 @@ impl Converter {
             return;
         };
         let override_existing = self.override_existing;
+        let prefer_book_name_readings = self.prefer_book_name_readings;
         let highlight_injected = self.highlight;
         let color = self.color.read(cx).value();
         let identifier = self.identifier;
@@ -252,6 +260,7 @@ impl Converter {
                 &input,
                 Options {
                     override_existing,
+                    prefer_book_name_readings,
                     highlight_injected,
                     highlight_color: (highlight_injected && !color.is_empty()).then_some(color),
                     new_identifier: identifier == Identifier::Generate,
@@ -447,6 +456,16 @@ impl Converter {
                     .disabled(busy)
                     .on_change(cx.listener(|view, checked, _, cx| {
                         view.override_existing = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Checkbox::new("prefer-book-name-readings")
+                    .label("Prefer book readings for person and place names")
+                    .checked(self.prefer_book_name_readings)
+                    .disabled(busy)
+                    .on_change(cx.listener(|view, checked, _, cx| {
+                        view.prefer_book_name_readings = *checked;
                         cx.notify();
                     })),
             )

@@ -16,6 +16,7 @@ export type Job = {
 
 type ConversionOptions = {
   override_existing: boolean
+  prefer_book_name_readings: boolean
   highlight_injected: boolean
   highlight_color?: string
   new_identifier: boolean

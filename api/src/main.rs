@@ -99,6 +99,7 @@ fn convert(state: &State, converter: &Furigana, work: Work) -> Result<()> {
         &input,
         Options {
             override_existing: options.override_existing,
+            prefer_book_name_readings: options.prefer_book_name_readings,
             highlight_injected: options.highlight_injected,
             highlight_color: options.highlight_color.as_deref(),
             new_identifier: options.new_identifier,

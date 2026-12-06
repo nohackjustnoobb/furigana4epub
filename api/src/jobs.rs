@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
+use furigana4epub_core::Options;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -25,15 +26,31 @@ pub enum Status {
     Failed,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct JobOptions {
     pub override_existing: bool,
+    pub prefer_book_name_readings: bool,
     pub highlight_injected: bool,
     pub highlight_color: Option<String>,
     pub new_identifier: bool,
     pub identifier: Option<String>,
     pub ignore_wordlists: Vec<String>,
+}
+
+impl Default for JobOptions {
+    fn default() -> Self {
+        let options = Options::default();
+        Self {
+            override_existing: options.override_existing,
+            prefer_book_name_readings: options.prefer_book_name_readings,
+            highlight_injected: options.highlight_injected,
+            highlight_color: options.highlight_color.map(str::to_owned),
+            new_identifier: options.new_identifier,
+            identifier: options.identifier.map(str::to_owned),
+            ignore_wordlists: Vec::new(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
