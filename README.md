@@ -69,8 +69,6 @@ To remove the shared dictionary and JLPT wordlists, run `furigana4epub remove-di
 
 ### Options
 
-`--reuse-book-readings` scans the whole EPUB before conversion. It reuses a consistent book reading for a person or place name, or for a word missing from Sudachi's dictionary. Other known words use their dictionary readings. The option is on by default in the desktop and web converters, API, and Rust library.
-
 | Option                     | Effect                                                                                               |
 | -------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `--dictionary <PATH>`      | Use a local Sudachi V1 dictionary in place of the shared default.                                    |

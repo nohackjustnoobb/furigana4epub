@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet, btree_map::Entry};
 use std::ops::Bound::{Included, Unbounded};
 
 use anyhow::Result;
-use roxmltree::Node;
+use roxmltree::{Node, NodeId};
 use sudachi::analysis::mlist::MorphemeList;
 use sudachi::analysis::morpheme::Morpheme;
 use sudachi::analysis::{Mode, Tokenize};
@@ -28,7 +28,8 @@ struct Reading {
 
 impl Reading {
     fn applies(&self, all_names: bool, has_oov: bool, single_dictionary_token: bool) -> bool {
-        // Joining separate ruby pairs can form a name, or just put two known words together.
+        // Per-kanji ruby can supply a whole reading even when Sudachi splits the term
+        // into known words. Grouped ruby over full words can simply put those words together.
         all_names || (!self.in_dictionary && !single_dictionary_token && (self.direct || has_oov))
     }
 }
@@ -38,18 +39,11 @@ impl BookReadings {
         let doc = parse_xml(source)?;
         let body = xhtml_body(doc.root_element())?;
         let mut lookup = MorphemeList::empty(dictionary);
-        for node in body.descendants() {
-            if !node.has_tag_name((XHTML, "ruby")) || is_generated_ruby(node) {
-                continue;
+        for group in ruby_groups(body) {
+            if let Some((base, kana, per_kanji)) = combined_reading(&group) {
+                self.record(base, kana, per_kanji, &mut lookup)?;
             }
-            let Some(parts) = ruby_readings(node) else {
-                continue;
-            };
-            if parts.len() > 1 {
-                let (base, kana) = combined_reading(&parts);
-                self.record(base, kana, false, &mut lookup)?;
-            }
-            for (base, kana) in parts {
+            for (base, kana) in group.into_iter().flat_map(|ruby| ruby.parts) {
                 self.record(base, kana, true, &mut lookup)?;
             }
         }
@@ -137,24 +131,40 @@ impl BookReadings {
         preferred
     }
 
-    pub(super) fn preserves(&self, node: Node<'_, '_>, tokenizer: &Tokenizer<'_>) -> Result<bool> {
-        let Some(parts) = ruby_readings(node) else {
-            return Ok(false);
-        };
-        let whole = (parts.len() > 1).then(|| combined_reading(&parts).0);
-        for base in whole.iter().chain(parts.iter().map(|(base, _)| base)) {
-            let Some(reading) = self.readings.get(base) else {
+    pub(super) fn preserved_nodes(
+        &self,
+        body: Node<'_, '_>,
+        tokenizer: &Tokenizer<'_>,
+    ) -> Result<HashSet<NodeId>> {
+        let mut preserved = HashSet::new();
+        for group in ruby_groups(body) {
+            if let Some((base, _, _)) = combined_reading(&group)
+                && self.preserves_base(&base, tokenizer)?
+            {
+                preserved.extend(group.iter().map(|ruby| ruby.node.id()));
                 continue;
-            };
-            let morphemes = tokenizer.tokenize(base, Mode::C, false)?;
-            let all_names =
-                !morphemes.is_empty() && morphemes.iter().all(|morpheme| is_name(&morpheme));
-            let has_oov = morphemes.iter().any(|morpheme| morpheme.is_oov());
-            if reading.applies(all_names, has_oov, morphemes.len() == 1 && !has_oov) {
-                return Ok(true);
+            }
+            for ruby in group {
+                for (base, _) in ruby.parts {
+                    if self.preserves_base(&base, tokenizer)? {
+                        preserved.insert(ruby.node.id());
+                        break;
+                    }
+                }
             }
         }
-        Ok(false)
+        Ok(preserved)
+    }
+
+    fn preserves_base(&self, base: &str, tokenizer: &Tokenizer<'_>) -> Result<bool> {
+        let Some(reading) = self.readings.get(base) else {
+            return Ok(false);
+        };
+        let morphemes = tokenizer.tokenize(base, Mode::C, false)?;
+        let all_names =
+            !morphemes.is_empty() && morphemes.iter().all(|morpheme| is_name(&morpheme));
+        let has_oov = morphemes.iter().any(|morpheme| morpheme.is_oov());
+        Ok(reading.applies(all_names, has_oov, morphemes.len() == 1 && !has_oov))
     }
 }
 
@@ -163,14 +173,58 @@ fn is_name(morpheme: &Morpheme<'_, &JapaneseDictionary>) -> bool {
     pos[0] == "名詞" && pos[1] == "固有名詞" && matches!(pos[2].as_str(), "人名" | "地名")
 }
 
-fn combined_reading(parts: &[(String, String)]) -> (String, String) {
-    parts
-        .iter()
-        .map(|(base, kana)| (base.as_str(), kana.as_str()))
-        .unzip()
+struct RubyAnnotation<'a, 'input> {
+    node: Node<'a, 'input>,
+    parts: Vec<(String, String)>,
+    complete: bool,
 }
 
-fn ruby_readings(ruby: Node<'_, '_>) -> Option<Vec<(String, String)>> {
+impl RubyAnnotation<'_, '_> {
+    fn covers_single_kanji(&self) -> bool {
+        self.complete && matches!(self.parts.as_slice(), [(base, _)] if is_single_kanji(base))
+    }
+}
+
+fn is_single_kanji(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(is_kanji) && chars.next().is_none()
+}
+
+fn ruby_groups<'a, 'input>(
+    body: Node<'a, 'input>,
+) -> impl Iterator<Item = Vec<RubyAnnotation<'a, 'input>>> {
+    let mut ruby = body.descendants().filter_map(ruby_annotation).peekable();
+    std::iter::from_fn(move || {
+        let first = ruby.next()?;
+        let mut last = first.node;
+        let per_kanji = first.covers_single_kanji();
+        let mut group = vec![first];
+        if per_kanji {
+            while let Some(next) = ruby.next_if(|next| {
+                last.next_sibling() == Some(next.node) && next.covers_single_kanji()
+            }) {
+                last = next.node;
+                group.push(next);
+            }
+        }
+        Some(group)
+    })
+}
+
+fn combined_reading(group: &[RubyAnnotation<'_, '_>]) -> Option<(String, String, bool)> {
+    let parts = group.iter().flat_map(|ruby| &ruby.parts);
+    parts.clone().nth(1)?;
+    let per_kanji = parts.clone().all(|(base, _)| is_single_kanji(base));
+    let (base, kana) = parts
+        .map(|(base, kana)| (base.as_str(), kana.as_str()))
+        .unzip();
+    Some((base, kana, per_kanji))
+}
+
+fn ruby_annotation<'a, 'input>(ruby: Node<'a, 'input>) -> Option<RubyAnnotation<'a, 'input>> {
+    if !ruby.has_tag_name((XHTML, "ruby")) || is_generated_ruby(ruby) {
+        return None;
+    }
     // A nested ruby or a separate annotation layer may give a different reading.
     if ruby
         .descendants()
@@ -214,7 +268,11 @@ fn ruby_readings(ruby: Node<'_, '_>) -> Option<Vec<(String, String)>> {
     if !annotations.is_empty() {
         append_ruby_group(&mut parts, &mut bases, &mut annotations)?;
     }
-    (!parts.is_empty()).then_some(parts)
+    (!parts.is_empty()).then_some(RubyAnnotation {
+        node: ruby,
+        parts,
+        complete: bases.is_empty(),
+    })
 }
 
 fn append_ruby_group(

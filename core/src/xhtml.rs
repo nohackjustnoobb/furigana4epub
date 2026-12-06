@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use anyhow::{Context, Result, ensure};
-use roxmltree::Node;
+use roxmltree::{Node, NodeId};
 use sudachi::analysis::stateless_tokenizer::StatelessTokenizer;
 use sudachi::analysis::{Mode, Tokenize};
 use sudachi::dic::dictionary::JapaneseDictionary;
@@ -55,6 +55,10 @@ pub(super) fn annotate(
     let doc = parse_xml(source)?;
     let html = doc.root_element();
     let body = xhtml_body(html)?;
+    let preserved_ruby = match book_readings {
+        Some(readings) if override_existing => readings.preserved_nodes(body, tokenizer)?,
+        _ => HashSet::new(),
+    };
 
     let chapter = Chapter {
         source,
@@ -62,6 +66,7 @@ pub(super) fn annotate(
         ignored_words,
         override_existing,
         book_readings,
+        preserved_ruby: &preserved_ruby,
     };
     let mut edits = Vec::new();
     let annotated = chapter
@@ -126,6 +131,7 @@ struct Chapter<'a> {
     ignored_words: &'a HashSet<String>,
     override_existing: bool,
     book_readings: Option<&'a BookReadings>,
+    preserved_ruby: &'a HashSet<NodeId>,
 }
 
 #[derive(Default)]
@@ -175,12 +181,10 @@ impl Chapter<'_> {
                 "ruby" => {
                     if replacing_ruby {
                         coverage.unread_kanji = true;
-                    } else if self.override_existing && !is_generated_ruby(node) {
-                        if let Some(readings) = self.book_readings
-                            && readings.preserves(node, self.tokenizer)?
-                        {
-                            continue;
-                        }
+                    } else if self.override_existing
+                        && !is_generated_ruby(node)
+                        && !self.preserved_ruby.contains(&node.id())
+                    {
                         let mut replacement = Vec::new();
                         let base = self.annotate_children(node, true, &mut replacement)?;
                         if base.annotated && !base.unread_kanji {
