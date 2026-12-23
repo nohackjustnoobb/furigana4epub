@@ -10,7 +10,7 @@ The web converter relies on the hosted API server. Web conversion may be unavail
 
 Open the [web converter](https://nohackjustnoobb.github.io/furigana4epub/), choose a Japanese EPUB, and click **Add furigana**. When conversion finishes, click **Download EPUB**.
 
-![Web converter with an EPUB upload form and a before-and-after furigana example](docs/images/web-converter.png)
+![Web converter showing dictionary and wordlist versions, an EPUB upload form, and a before-and-after furigana example](docs/images/web-converter.png)
 
 ## GUI usage
 
@@ -18,7 +18,7 @@ Download the archive for your system from the [latest release](https://github.co
 
 **macOS**. Choose `arm64` for Apple silicon or `x64` for Intel, then double-click the extracted `furigana4epub` file. If macOS says it can’t verify the developer, go to **System Settings → Privacy & Security**, click **Open Anyway**, and confirm. [Apple Support](https://support.apple.com/en-us/102445)
 
-![Desktop converter in dark mode with an EPUB selected, showing conversion options and JLPT wordlists](docs/images/gui-converter.png)
+![Desktop converter in dark mode showing dictionary update status, the EPUB picker, conversion options, and JLPT wordlists](docs/images/gui-converter.png)
 
 ### Build from source
 
