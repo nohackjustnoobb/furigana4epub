@@ -153,6 +153,29 @@ fn prefers_publisher_name_readings_across_chapters() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn reuses_adjacent_ruby_with_different_kanji_groupings() -> Result<()> {
+    let publisher_ruby = concat!(
+        "<ruby><rb>明日</rb><rt>あす</rt></ruby>",
+        "<ruby><rb>葉</rb><rt>は</rt><rb>院</rb><rt>いん</rt></ruby>"
+    );
+    let epub = two_chapter_epub("<p>明日葉院。</p>", &format!("<p>{publisher_ruby}</p>"))?;
+    let converted = converter()?.convert_epub(
+        &epub,
+        Options {
+            reuse_book_readings: true,
+            override_existing: true,
+            ..options_without_optional_changes()
+        },
+    )?;
+
+    let first = read_chapter(&converted, "first.xhtml")?;
+    assert!(first.contains(">明日葉院<rt>あすはいん</rt>"), "{first}");
+    let second = read_chapter(&converted, "second.xhtml")?;
+    assert!(second.contains(publisher_ruby), "{second}");
+    Ok(())
+}
+
 fn two_chapter_epub(first: &str, second: &str) -> Result<Vec<u8>> {
     let container = r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
         <rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles>

@@ -28,8 +28,7 @@ struct Reading {
 
 impl Reading {
     fn applies(&self, all_names: bool, has_oov: bool, single_dictionary_token: bool) -> bool {
-        // Per-kanji ruby can supply a whole reading even when Sudachi splits the term
-        // into known words. Grouped ruby over full words can simply put those words together.
+        // A kanji span can supply a whole reading even when Sudachi splits it into known words.
         all_names || (!self.in_dictionary && !single_dictionary_token && (self.direct || has_oov))
     }
 }
@@ -40,8 +39,10 @@ impl BookReadings {
         let body = xhtml_body(doc.root_element())?;
         let mut lookup = MorphemeList::empty(dictionary);
         for group in ruby_groups(body) {
-            if let Some((base, kana, per_kanji)) = combined_reading(&group) {
-                self.record(base, kana, per_kanji, &mut lookup)?;
+            for span in reading_spans(&group) {
+                if let Some((base, kana, all_kanji)) = combined_reading(span) {
+                    self.record(base, kana, all_kanji, &mut lookup)?;
+                }
             }
             for (base, kana) in group.into_iter().flat_map(|ruby| ruby.parts) {
                 self.record(base, kana, true, &mut lookup)?;
@@ -138,13 +139,20 @@ impl BookReadings {
     ) -> Result<HashSet<NodeId>> {
         let mut preserved = HashSet::new();
         for group in ruby_groups(body) {
-            if let Some((base, _, _)) = combined_reading(&group)
-                && self.preserves_base(&base, tokenizer)?
-            {
-                preserved.extend(group.iter().map(|ruby| ruby.node.id()));
-                continue;
+            for span in reading_spans(&group) {
+                if let Some((base, _, _)) = combined_reading(span)
+                    && self.preserves_base(&base, tokenizer)?
+                {
+                    preserved.extend(span.iter().map(|ruby| ruby.node.id()));
+                    if span.len() == group.len() {
+                        break;
+                    }
+                }
             }
             for ruby in group {
+                if preserved.contains(&ruby.node.id()) {
+                    continue;
+                }
                 for (base, _) in ruby.parts {
                     if self.preserves_base(&base, tokenizer)? {
                         preserved.insert(ruby.node.id());
@@ -180,14 +188,18 @@ struct RubyAnnotation<'a, 'input> {
 }
 
 impl RubyAnnotation<'_, '_> {
+    fn covers_kanji(&self) -> bool {
+        self.complete && self.parts.iter().all(|(base, _)| is_kanji_text(base))
+    }
+
     fn covers_single_kanji(&self) -> bool {
-        self.complete && matches!(self.parts.as_slice(), [(base, _)] if is_single_kanji(base))
+        self.complete
+            && matches!(self.parts.as_slice(), [(base, _)] if base.chars().count() == 1 && is_kanji_text(base))
     }
 }
 
-fn is_single_kanji(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars.next().is_some_and(is_kanji) && chars.next().is_none()
+fn is_kanji_text(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(is_kanji)
 }
 
 fn ruby_groups<'a, 'input>(
@@ -197,12 +209,12 @@ fn ruby_groups<'a, 'input>(
     std::iter::from_fn(move || {
         let first = ruby.next()?;
         let mut last = first.node;
-        let per_kanji = first.covers_single_kanji();
+        let covers_kanji = first.covers_kanji();
         let mut group = vec![first];
-        if per_kanji {
-            while let Some(next) = ruby.next_if(|next| {
-                last.next_sibling() == Some(next.node) && next.covers_single_kanji()
-            }) {
+        if covers_kanji {
+            while let Some(next) =
+                ruby.next_if(|next| last.next_sibling() == Some(next.node) && next.covers_kanji())
+            {
                 last = next.node;
                 group.push(next);
             }
@@ -211,14 +223,24 @@ fn ruby_groups<'a, 'input>(
     })
 }
 
+fn reading_spans<'group, 'a, 'input>(
+    group: &'group [RubyAnnotation<'a, 'input>],
+) -> impl Iterator<Item = &'group [RubyAnnotation<'a, 'input>]> {
+    // Keep readings from individual elements and runs of one-kanji ruby within the full span.
+    let shorter_spans = group
+        .chunk_by(|left, right| left.covers_single_kanji() && right.covers_single_kanji())
+        .filter(move |span| span.len() < group.len());
+    std::iter::once(group).chain(shorter_spans)
+}
+
 fn combined_reading(group: &[RubyAnnotation<'_, '_>]) -> Option<(String, String, bool)> {
     let parts = group.iter().flat_map(|ruby| &ruby.parts);
     parts.clone().nth(1)?;
-    let per_kanji = parts.clone().all(|(base, _)| is_single_kanji(base));
+    let all_kanji = parts.clone().all(|(base, _)| is_kanji_text(base));
     let (base, kana) = parts
         .map(|(base, kana)| (base.as_str(), kana.as_str()))
         .unzip();
-    Some((base, kana, per_kanji))
+    Some((base, kana, all_kanji))
 }
 
 fn ruby_annotation<'a, 'input>(ruby: Node<'a, 'input>) -> Option<RubyAnnotation<'a, 'input>> {
