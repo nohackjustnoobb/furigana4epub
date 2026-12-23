@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,10 +7,12 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use tempfile::NamedTempFile;
 
+use crate::releases;
 use crate::{default_dictionary_path, is_kanji};
 
 const LEVELS: [usize; 5] = [1, 2, 3, 4, 5];
-const SOURCE: &str = "https://raw.githubusercontent.com/jamsinclair/open-anki-jlpt-decks/main/src";
+const REPOSITORY: &str = "jamsinclair/open-anki-jlpt-decks";
+const VERSION_FILE: &str = ".version";
 
 fn wordlists_directory(dictionary_path: &Path) -> PathBuf {
     dictionary_path.with_file_name("wordlists")
@@ -21,32 +23,65 @@ pub fn default_wordlists_directory() -> Result<PathBuf> {
     Ok(wordlists_directory(&default_dictionary_path()?))
 }
 
-/// Download the JLPT vocabulary and return the installed wordlist directory.
+/// Return the recorded GitHub release tag for the JLPT lists under the given wordlist root.
+pub fn jlpt_wordlists_version(root: &Path) -> Result<Option<String>> {
+    let directory = root.join("jlpt");
+    let version = releases::read_version(&directory.join(VERSION_FILE))?;
+    if version.is_some() {
+        for level in LEVELS {
+            let path = directory.join(format!("N{level}.txt"));
+            if !path
+                .try_exists()
+                .with_context(|| format!("checking {}", path.display()))?
+            {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(version)
+}
+
+/// Fetch the latest Open Anki JLPT Decks release tag without downloading the wordlists.
+pub fn latest_jlpt_version() -> Result<String> {
+    releases::latest_version(REPOSITORY)
+}
+
+/// Download the JLPT vocabulary from a tagged GitHub release.
 ///
 /// Writes N1.txt through N5.txt in the wordlists/jlpt subdirectory alongside
 /// the default dictionary. Each file lists kanji-containing spellings, one per line.
 /// Each spelling appears at the easiest level assigned by its tags.
-pub fn download_jlpt_wordlists() -> Result<PathBuf> {
-    let directory = default_wordlists_directory()?.join("jlpt");
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(true)
-        .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_global(Some(Duration::from_secs(60)))
-        .build()
-        .into();
+/// Returns the installed directory, or `None` if this release is installed already.
+pub fn download_jlpt_wordlists(version: &str) -> Result<Option<PathBuf>> {
+    releases::version_number(version)?;
+    let root = default_wordlists_directory()?;
+    let directory = root.join("jlpt");
+    fs::create_dir_all(&root).with_context(|| format!("creating {}", root.display()))?;
+    let _lock = releases::lock_file(&root.join(".jlpt.lock"))?;
+    if jlpt_wordlists_version(&root)?.as_deref() == Some(version) {
+        return Ok(None);
+    }
 
+    let url = format!("https://github.com/{REPOSITORY}/archive/refs/tags/{version}.zip");
+    let mut archive = releases::download_archive(&url, &root, Duration::from_secs(120))
+        .context("downloading the JLPT wordlists")?;
     let mut words = BTreeMap::new();
     for level in LEVELS {
-        let mut response = agent
-            .get(format!("{SOURCE}/n{level}.csv"))
-            .call()
-            .with_context(|| format!("requesting the JLPT N{level} CSV"))?;
-        read_words(response.body_mut().as_reader(), &mut words)
+        let csv_path = format!("src/n{level}.csv");
+        let index = archive
+            .file_names_raw()
+            .position(|name| {
+                name.splitn(2, |byte| *byte == b'/')
+                    .nth(1)
+                    .is_some_and(|path| path == csv_path.as_bytes())
+            })
+            .with_context(|| format!("{csv_path} is missing from the JLPT release ZIP"))?;
+        read_words(archive.by_index(index)?, &mut words)
             .with_context(|| format!("reading the JLPT N{level} CSV"))?;
     }
 
-    install_wordlists(words, &directory)?;
-    Ok(directory)
+    install_wordlists(words, &directory, version)?;
+    Ok(Some(directory))
 }
 
 /// Remove the JLPT wordlists from the wordlists/jlpt subdirectory.
@@ -60,17 +95,11 @@ pub fn remove_jlpt_wordlists(dictionary_path: &Path) -> Result<bool> {
     {
         return Ok(false);
     }
-    let _lock = lock_wordlists(&directory)?;
+    let _lock = releases::lock_file(&directory.with_file_name(".jlpt.lock"))?;
+    releases::remove_file(&directory.join(VERSION_FILE))?;
     let mut removed = false;
     for level in LEVELS {
-        let path = directory.join(format!("N{level}.txt"));
-        match fs::remove_file(&path) {
-            Ok(()) => removed = true,
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("removing {}", path.display()));
-            }
-        }
+        removed |= releases::remove_file(&directory.join(format!("N{level}.txt")))?;
     }
     match fs::remove_dir(&directory) {
         Ok(()) => {}
@@ -150,18 +179,17 @@ fn strip_annotations(expression: &str) -> String {
         .collect()
 }
 
-fn install_wordlists(words: BTreeMap<String, usize>, directory: &Path) -> Result<()> {
+fn install_wordlists(
+    words: BTreeMap<String, usize>,
+    directory: &Path,
+    version: &str,
+) -> Result<()> {
     let mut lists: [String; LEVELS.len()] = Default::default();
     for (word, level) in words {
         lists[level - 1].push_str(&word);
         lists[level - 1].push('\n');
     }
 
-    let parent = directory
-        .parent()
-        .context("finding the wordlists directory")?;
-    fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    let _lock = lock_wordlists(directory)?;
     fs::create_dir_all(directory).with_context(|| format!("creating {}", directory.display()))?;
     let mut files = Vec::new();
     for (level, list) in LEVELS.into_iter().zip(lists) {
@@ -174,22 +202,12 @@ fn install_wordlists(words: BTreeMap<String, usize>, directory: &Path) -> Result
         files.push((path, file));
     }
 
+    let version_path = directory.join(VERSION_FILE);
+    releases::remove_file(&version_path)?;
     for (path, file) in files {
         file.persist(&path)
             .map_err(|error| error.error)
             .with_context(|| format!("installing the JLPT wordlist at {}", path.display()))?;
     }
-    Ok(())
-}
-
-fn lock_wordlists(directory: &Path) -> Result<File> {
-    let lock_path = directory.with_file_name(".jlpt.lock");
-    let lock = File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .with_context(|| format!("opening {}", lock_path.display()))?;
-    lock.lock().context("locking the JLPT wordlists")?;
-    Ok(lock)
+    releases::write_version(&version_path, version)
 }

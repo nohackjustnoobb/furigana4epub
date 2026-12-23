@@ -12,6 +12,8 @@ csv = "1.4.0"
 dirs = "6.0.0"
 percent-encoding = "2.3.2"
 roxmltree = "0.21.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sudachi = { git = "https://github.com/WorksApplications/sudachi.rs.git", tag = "v0.7.0", version = "0.7.0" }
 tempfile = "3.27.0"
 unicode-script = "0.5.9"

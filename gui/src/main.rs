@@ -8,7 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, ensure};
-use furigana4epub_core::{Options, download_dictionary, download_jlpt_wordlists};
+use furigana4epub_core::{
+    Options, default_dictionary_path, default_wordlists_directory, dictionary_version,
+    download_dictionary, download_jlpt_wordlists, jlpt_wordlists_version,
+    latest_dictionary_version, latest_jlpt_version,
+};
 use gpui_kit::component::{
     ActiveTheme, Disableable, Icon, WindowExt as _,
     button::{Button, ButtonVariants},
@@ -55,6 +59,72 @@ impl Status {
     }
 }
 
+#[derive(Clone)]
+enum ReleaseStatus {
+    Current,
+    Available(String),
+    CheckFailed,
+}
+
+impl ReleaseStatus {
+    fn check(
+        name: &str,
+        latest_version: fn() -> anyhow::Result<String>,
+        installed_version: fn() -> anyhow::Result<Option<String>>,
+    ) -> Self {
+        let result = latest_version().and_then(|latest| {
+            let installed = installed_version()?;
+            Ok(if installed.as_deref() == Some(&latest) {
+                Self::Current
+            } else {
+                Self::Available(latest)
+            })
+        });
+        result.unwrap_or_else(|error| {
+            eprintln!("Could not check {name} for updates: {error:#}");
+            Self::CheckFailed
+        })
+    }
+
+    fn available(&self) -> Option<&str> {
+        match self {
+            Self::Available(version) => Some(version),
+            _ => None,
+        }
+    }
+
+    fn install(
+        &mut self,
+        download: fn(&str) -> anyhow::Result<Option<PathBuf>>,
+    ) -> anyhow::Result<()> {
+        if let Self::Available(version) = self {
+            download(version)?;
+            *self = Self::Current;
+        }
+        Ok(())
+    }
+
+    fn label(&self, name: &str) -> String {
+        match self {
+            Self::Current => format!("{name} is up to date"),
+            Self::Available(version) => format!("{name} {version} available"),
+            Self::CheckFailed => format!("Could not check {name}"),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct DictionaryUpdates {
+    sudachi: ReleaseStatus,
+    jlpt: ReleaseStatus,
+}
+
+impl DictionaryUpdates {
+    fn available(&self) -> bool {
+        self.sudachi.available().is_some() || self.jlpt.available().is_some()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Identifier {
     Keep,
@@ -76,6 +146,7 @@ struct Converter {
     identifier: Identifier,
     custom_identifier: Entity<InputState>,
     wordlists: Wordlists,
+    dictionary_updates: Option<DictionaryUpdates>,
     output: Option<Arc<Vec<u8>>>,
     status: Status,
 }
@@ -107,6 +178,7 @@ impl Converter {
             custom_identifier: cx
                 .new(|cx| InputState::new(window, cx).placeholder("urn:example:my-book")),
             wordlists: Wordlists::default(),
+            dictionary_updates: None,
             output: None,
             status: Status::Idle,
         };
@@ -114,37 +186,137 @@ impl Converter {
             Ok(shared) => converter.wordlists.replace_shared(shared),
             Err(error) => converter.fail(error.context("Could not load shared wordlists")),
         }
+        converter.check_dictionary_updates(cx);
         converter
+    }
+
+    fn check_dictionary_updates(&mut self, cx: &mut Context<Self>) {
+        self.dictionary_updates = None;
+        cx.notify();
+
+        let sudachi = cx.background_executor().spawn(async {
+            ReleaseStatus::check("Sudachi", latest_dictionary_version, || {
+                dictionary_version(&default_dictionary_path()?)
+            })
+        });
+        let jlpt = cx.background_executor().spawn(async {
+            ReleaseStatus::check("JLPT", latest_jlpt_version, || {
+                jlpt_wordlists_version(&default_wordlists_directory()?)
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let updates = DictionaryUpdates {
+                sudachi: sudachi.await,
+                jlpt: jlpt.await,
+            };
+            let _ = this.update(cx, |view, cx| {
+                view.dictionary_updates = Some(updates);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn update_dictionary(&mut self, cx: &mut Context<Self>) {
         if self.status.busy() {
             return;
         }
+        let Some(mut updates) = self
+            .dictionary_updates
+            .clone()
+            .filter(DictionaryUpdates::available)
+        else {
+            return;
+        };
         self.status = Status::UpdatingDictionary;
+        self.output = None;
         cx.notify();
 
-        let update = cx.background_executor().spawn(async {
-            download_dictionary()?;
-            download_jlpt_wordlists()
-                .context("The dictionary was updated. Could not update the JLPT wordlists.")?;
-            wordlists::read_shared().context("Could not reload shared wordlists")
+        let update = cx.background_executor().spawn(async move {
+            let sudachi = updates
+                .sudachi
+                .install(download_dictionary)
+                .context("Could not update the Sudachi dictionary");
+            let jlpt = updates
+                .jlpt
+                .install(download_jlpt_wordlists)
+                .context("Could not update the JLPT wordlists");
+            let shared = wordlists::read_shared().context("Could not reload shared wordlists");
+            (updates, sudachi, jlpt, shared)
         });
         cx.spawn(async move |this, cx| {
-            let result = update.await;
+            let (updates, sudachi, jlpt, shared) = update.await;
             let _ = this.update(cx, |view, cx| {
-                match result {
-                    Ok(shared) => {
-                        view.wordlists.replace_shared(shared);
-                        view.output = None;
-                        view.status = Status::DictionaryUpdated;
-                    }
-                    Err(error) => view.fail(error),
-                }
+                view.dictionary_updates = Some(updates);
+                let shared = shared.map(|shared| view.wordlists.replace_shared(shared));
+                let errors = [sudachi.err(), jlpt.err(), shared.err()]
+                    .into_iter()
+                    .flatten()
+                    .map(|error| format!("{error:#}"))
+                    .collect::<Vec<_>>();
+                view.status = if errors.is_empty() {
+                    Status::DictionaryUpdated
+                } else {
+                    Status::Failed(errors.join("\n"))
+                };
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn dictionary_controls(&self, cx: &Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let message = self.dictionary_updates.as_ref().map_or_else(
+            || "Checking dictionary versions…".into(),
+            |updates| {
+                format!(
+                    "{} · {}",
+                    updates.sudachi.label("Sudachi"),
+                    updates.jlpt.label("JLPT")
+                )
+            },
+        );
+        h_flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(message),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(
+                        Button::new("check-dictionary-updates")
+                            .outline()
+                            .label("Check for updates")
+                            .disabled(self.status.busy() || self.dictionary_updates.is_none())
+                            .on_click(
+                                cx.listener(|view, _, _, cx| view.check_dictionary_updates(cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("update-dictionary")
+                            .outline()
+                            .label("Update Dictionary")
+                            .loading(matches!(self.status, Status::UpdatingDictionary))
+                            .disabled(
+                                self.status.busy()
+                                    || !self
+                                        .dictionary_updates
+                                        .as_ref()
+                                        .is_some_and(DictionaryUpdates::available),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| view.update_dictionary(cx))),
+                    ),
+            )
     }
 
     fn choose_book(&mut self, cx: &mut Context<Self>) {
@@ -597,13 +769,10 @@ impl Converter {
             }
             Status::Idle => ("".into(), theme.muted_foreground),
             Status::UpdatingDictionary => (
-                "Downloading the Sudachi dictionary and JLPT wordlists…".into(),
+                "Downloading dictionary updates…".into(),
                 theme.muted_foreground,
             ),
-            Status::DictionaryUpdated => (
-                "Dictionary and JLPT wordlists updated.".into(),
-                theme.foreground,
-            ),
+            Status::DictionaryUpdated => ("Dictionary updates complete.".into(), theme.foreground),
             Status::ChoosingBook => ("Waiting for an EPUB…".into(), theme.muted_foreground),
             Status::ChoosingWordlists => ("Waiting for wordlists…".into(), theme.muted_foreground),
             Status::Converting => ("Adding furigana…".into(), theme.muted_foreground),
@@ -707,26 +876,9 @@ impl Render for Converter {
                                             .child("Convert a Japanese EPUB 3 book."),
                                     ),
                             )
-                            .child(
-                                h_flex()
-                                    .flex_shrink_0()
-                                    .gap_2()
-                                    .child(self.theme_menu(cx))
-                                    .child(
-                                        Button::new("update-dictionary")
-                                            .outline()
-                                            .label("Update Dictionary")
-                                            .loading(matches!(
-                                                self.status,
-                                                Status::UpdatingDictionary
-                                            ))
-                                            .disabled(self.status.busy())
-                                            .on_click(cx.listener(|view, _, _, cx| {
-                                                view.update_dictionary(cx)
-                                            })),
-                                    ),
-                            ),
+                            .child(self.theme_menu(cx)),
                     )
+                    .child(self.dictionary_controls(cx))
                     .child(self.book_picker(card(), cx))
                     .child(self.conversion_options(card(), cx))
                     .child(self.wordlist_options(card(), cx))

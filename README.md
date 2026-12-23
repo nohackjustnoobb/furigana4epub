@@ -57,7 +57,7 @@ furigana4epub --highlight-color '#2563eb' book.epub annotated.epub
 
 After a successful conversion, the CLI prints the output path, elapsed time, and settings used.
 
-Rerun `update-dict` to refresh the dictionary and JLPT wordlists. The CLI and GUI share the `furigana4epub` folder in your local user data directory.
+Rerun `update-dict` to check GitHub for new Sudachi and JLPT releases. The CLI and GUI download each resource only when its release differs from the installed version or no version has been recorded. They share the `furigana4epub` folder in your local user data directory.
 
 Repeat `--ignore-wordlist` to skip furigana for words in any of the selected lists.
 
@@ -95,6 +95,7 @@ The hosted API may be temporarily unavailable. [Hosted API server](https://furig
 | `GET /jobs/{id}`          | Poll for status. A `finished` job includes `download_url`.                                       |
 | `GET /jobs/{id}/download` | Download the converted EPUB.                                                                     |
 | `GET /wordlists`          | List the available wordlist IDs.                                                                 |
+| `GET /dictionary-versions` | Return the installed release tags as `sudachi` and `jlpt`, with `null` for an unknown version. |
 
 ```sh
 API_URL='https://furigana4epub.travisxu.dev'

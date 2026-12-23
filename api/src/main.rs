@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use furigana4epub_core::{Furigana, Options};
+use furigana4epub_core::{Furigana, Options, dictionary_version};
 use tokio::sync::Notify;
 use tokio::task::spawn_blocking;
 
@@ -20,6 +20,7 @@ use crate::wordlists::Wordlists;
 #[derive(Clone)]
 struct State {
     config: Arc<Config>,
+    dictionary_version: Option<String>,
     store: SharedStore,
     work_ready: Arc<Notify>,
 }
@@ -28,6 +29,7 @@ struct State {
 async fn main() -> Result<()> {
     let config = Config::from_env()?;
     let store = Store::open(&config).context("opening the job store")?;
+    let dictionary_version = dictionary_version(&config.dictionary_path)?;
     let converter = Arc::new(
         Furigana::new(&config.dictionary_path)
             .context("loading the dictionary (run furigana4epub update-dict to install it)")?,
@@ -35,6 +37,7 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(config.bind_addr).await?;
     let state = State {
         config: Arc::new(config),
+        dictionary_version,
         store: Arc::new(Mutex::new(store)),
         work_ready: Arc::new(Notify::new()),
     };

@@ -1,5 +1,5 @@
-use std::fs;
-use std::io::{self, ErrorKind, Read, Seek};
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -9,10 +9,10 @@ use zip::ZipArchive;
 
 use crate::Furigana;
 use crate::jlpt::remove_jlpt_wordlists;
+use crate::releases;
 
 const DICTIONARY_NAME: &str = "system_full.dic";
-const DICTIONARY_URL: &str =
-    "https://d2ej7fkh96fzlu.cloudfront.net/sudachidict/v1/sudachi-dictionary-latest-full.zip";
+const REPOSITORY: &str = "WorksApplications/SudachiDict";
 
 fn dictionary_directory() -> Result<PathBuf> {
     Ok(dirs::data_local_dir()
@@ -23,6 +23,22 @@ fn dictionary_directory() -> Result<PathBuf> {
 /// Return the path to the shared dictionary in the local user data directory.
 pub fn default_dictionary_path() -> Result<PathBuf> {
     Ok(dictionary_directory()?.join(DICTIONARY_NAME))
+}
+
+/// Return the recorded GitHub release tag for a local Sudachi dictionary.
+pub fn dictionary_version(path: &Path) -> Result<Option<String>> {
+    if !path
+        .try_exists()
+        .with_context(|| format!("checking {}", path.display()))?
+    {
+        return Ok(None);
+    }
+    releases::read_version(&path.with_added_extension("version"))
+}
+
+/// Fetch the latest SudachiDict GitHub release tag without downloading the dictionary.
+pub fn latest_dictionary_version() -> Result<String> {
+    releases::latest_version(REPOSITORY)
 }
 
 /// The result of removing the default dictionary and its JLPT wordlists.
@@ -40,13 +56,13 @@ pub fn remove_dictionary() -> Result<DictionaryRemoval> {
 }
 
 fn remove_dictionary_at(path: PathBuf) -> Result<DictionaryRemoval> {
-    let dictionary_removed = match fs::remove_file(&path) {
-        Ok(()) => true,
-        Err(error) if error.kind() == ErrorKind::NotFound => false,
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("removing dictionary at {}", path.display()));
-        }
+    let directory = path.parent().context("finding the dictionary directory")?;
+    let dictionary_removed = if directory.try_exists()? {
+        let _lock = releases::lock_file(&directory.join(".dictionary.lock"))?;
+        releases::remove_file(&path.with_added_extension("version"))?;
+        releases::remove_file(&path)?
+    } else {
+        false
     };
     let wordlists_removed = remove_jlpt_wordlists(&path).with_context(|| {
         let status = if dictionary_removed {
@@ -66,35 +82,29 @@ fn remove_dictionary_at(path: PathBuf) -> Result<DictionaryRemoval> {
     })
 }
 
-/// Download and install the latest Sudachi Full V1 dictionary in the user data directory.
+/// Download and install a Sudachi Full V1 release in the user data directory.
 ///
-/// This blocks until the download finishes and returns the installed file path.
-/// A failed update leaves any previously installed dictionary in place.
-pub fn download_dictionary() -> Result<PathBuf> {
+/// Returns the installed path, or `None` if this release is installed already.
+pub fn download_dictionary(version: &str) -> Result<Option<PathBuf>> {
+    let number = releases::version_number(version)?;
     let directory = dictionary_directory()?;
+    let path = directory.join(DICTIONARY_NAME);
     fs::create_dir_all(&directory).with_context(|| format!("creating {}", directory.display()))?;
-    let mut archive = tempfile::tempfile_in(&directory)
-        .with_context(|| format!("creating a temporary download in {}", directory.display()))?;
+    let _lock = releases::lock_file(&directory.join(".dictionary.lock"))?;
+    if dictionary_version(&path)?.as_deref() == Some(version) {
+        return Ok(None);
+    }
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .https_only(true)
-        .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_recv_response(Some(Duration::from_secs(60)))
-        .timeout_global(Some(Duration::from_secs(1800)))
-        .build()
-        .into();
-    let mut response = agent
-        .get(DICTIONARY_URL)
-        .call()
-        .context("requesting the Sudachi Full V1 dictionary")?;
-    io::copy(&mut response.body_mut().as_reader(), &mut archive)
+    let url = format!(
+        "https://github.com/{REPOSITORY}/releases/download/{version}/sudachi-dictionary-{number}-full.zip"
+    );
+    let archive = releases::download_archive(&url, &directory, Duration::from_secs(1800))
         .context("downloading the Sudachi Full V1 dictionary")?;
-
-    install_dictionary(archive, &directory)
+    install_dictionary(archive, &path, version)?;
+    Ok(Some(path))
 }
 
-fn install_dictionary(archive: impl Read + Seek, directory: &Path) -> Result<PathBuf> {
-    let mut archive = ZipArchive::new(archive).context("opening the downloaded dictionary ZIP")?;
+fn install_dictionary(mut archive: ZipArchive<File>, path: &Path, version: &str) -> Result<()> {
     let entry_index = archive
         .file_names_raw()
         .position(|name| {
@@ -105,6 +115,7 @@ fn install_dictionary(archive: impl Read + Seek, directory: &Path) -> Result<Pat
         .by_index(entry_index)
         .context("opening system_full.dic in the downloaded ZIP")?;
 
+    let directory = path.parent().context("finding the dictionary directory")?;
     let mut dictionary = NamedTempFile::new_in(directory)
         .with_context(|| format!("creating a temporary dictionary in {}", directory.display()))?;
     io::copy(&mut entry, &mut dictionary).context("extracting system_full.dic")?;
@@ -113,10 +124,11 @@ fn install_dictionary(archive: impl Read + Seek, directory: &Path) -> Result<Pat
         .as_file()
         .sync_all()
         .context("saving system_full.dic")?;
-    let path = directory.join(DICTIONARY_NAME);
+    let version_path = path.with_added_extension("version");
+    releases::remove_file(&version_path)?;
     dictionary
-        .persist(&path)
+        .persist(path)
         .map_err(|error| error.error)
         .with_context(|| format!("installing the dictionary at {}", path.display()))?;
-    Ok(path)
+    releases::write_version(&version_path, version)
 }

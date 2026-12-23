@@ -19,7 +19,13 @@ import {
 import { Checkbox } from "@workspace/ui/components/checkbox"
 import { Input } from "@workspace/ui/components/input"
 import { Label } from "@workspace/ui/components/label"
-import { convertBook, errorMessage, getWordlists } from "@/lib/api"
+import {
+  convertBook,
+  errorMessage,
+  getDictionaryVersions,
+  getWordlists,
+  type DictionaryVersions,
+} from "@/lib/api"
 
 export function ConvertPage() {
   const navigate = useNavigate()
@@ -27,6 +33,7 @@ export function ConvertPage() {
   const [wordlist, setWordlist] = useState<File | null>(null)
   const [wordlists, setWordlists] = useState<string[] | undefined>()
   const [wordlistError, setWordlistError] = useState(false)
+  const [versions, setVersions] = useState<DictionaryVersions | null>()
   const [ignored, setIgnored] = useState<string[]>([])
   const [replaceExisting, setReplaceExisting] = useState(false)
   const [reuseBookReadings, setReuseBookReadings] = useState(true)
@@ -44,6 +51,14 @@ export function ConvertPage() {
       },
       () => {
         if (!controller.signal.aborted) setWordlistError(true)
+      }
+    )
+    getDictionaryVersions(controller.signal).then(
+      (current) => {
+        if (!controller.signal.aborted) setVersions(current)
+      },
+      () => {
+        if (!controller.signal.aborted) setVersions(null)
       }
     )
     return () => controller.abort()
@@ -102,6 +117,13 @@ export function ConvertPage() {
             <h2 className="text-xl font-semibold tracking-tight">
               Convert an EPUB
             </h2>
+            <CardDescription role="status">
+              {versions
+                ? `Sudachi dictionary ${versions.sudachi ?? "version unknown"} · JLPT wordlists ${versions.jlpt ?? "version unknown"}`
+                : versions === null
+                  ? "Dictionary versions unavailable."
+                  : "Loading dictionary versions…"}
+            </CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSubmit} aria-busy={uploading}>

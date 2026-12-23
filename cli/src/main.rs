@@ -9,7 +9,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use furigana4epub_core::{
     Furigana, Options, default_wordlists_directory, download_dictionary, download_jlpt_wordlists,
-    remove_dictionary,
+    latest_dictionary_version, latest_jlpt_version, remove_dictionary,
 };
 
 const UPDATE_DICTIONARY_HELP: &str =
@@ -290,12 +290,29 @@ fn run_dictionary_command(command: &OsStr, args: impl Iterator<Item = OsString>)
 }
 
 fn update_dictionary() -> Result<()> {
-    println!("Downloading the latest Sudachi Full V1 dictionary…");
-    let path = download_dictionary()?;
-    println!("Installed dictionary at {}", path.display());
-    println!("Downloading the JLPT wordlists…");
-    let path = download_jlpt_wordlists()?;
-    println!("Installed JLPT wordlists at {}", path.display());
+    let sudachi = update_release(
+        "Sudachi Full V1 dictionary",
+        latest_dictionary_version,
+        download_dictionary,
+    );
+    let jlpt = update_release("JLPT wordlists", latest_jlpt_version, download_jlpt_wordlists);
+    match (sudachi, jlpt) {
+        (Err(sudachi), Err(jlpt)) => bail!("{sudachi:#}\n{jlpt:#}"),
+        (sudachi, jlpt) => sudachi.and(jlpt),
+    }
+}
+
+fn update_release(
+    name: &str,
+    latest_version: fn() -> Result<String>,
+    download: fn(&str) -> Result<Option<PathBuf>>,
+) -> Result<()> {
+    println!("Checking {name} on GitHub…");
+    let version = latest_version().with_context(|| format!("checking {name}"))?;
+    match download(&version).with_context(|| format!("updating {name} to {version}"))? {
+        Some(path) => println!("Installed {name} {version} at {}", path.display()),
+        None => println!("{name} {version} is up to date."),
+    }
     Ok(())
 }
 

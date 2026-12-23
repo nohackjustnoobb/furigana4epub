@@ -61,6 +61,15 @@ export function getWordlists(signal: AbortSignal) {
   return request<string[]>("/wordlists", { signal })
 }
 
+export type DictionaryVersions = {
+  sudachi: string | null
+  jlpt: string | null
+}
+
+export function getDictionaryVersions(signal: AbortSignal) {
+  return request<DictionaryVersions>("/dictionary-versions", { signal })
+}
+
 export function getJob(id: string, signal?: AbortSignal) {
   return request<Job>("/jobs/" + encodeURIComponent(id), { signal })
 }

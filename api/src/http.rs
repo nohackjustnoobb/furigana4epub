@@ -9,6 +9,7 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use furigana4epub_core::jlpt_wordlists_version;
 use futures_util::StreamExt;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::json;
@@ -23,6 +24,7 @@ use crate::wordlists::Wordlists;
 
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .route("/dictionary-versions", get(dictionary_versions))
         .route("/wordlists", get(list_wordlists))
         .route(
             "/jobs",
@@ -145,6 +147,15 @@ async fn create(
 
 async fn list_wordlists(State(state): State<AppState>) -> Result<Json<Vec<String>>, Error> {
     Ok(Json(read_wordlists(&state).await?.names()))
+}
+
+async fn dictionary_versions(State(state): State<AppState>) -> Result<impl IntoResponse, Error> {
+    let config = state.config;
+    let jlpt = spawn_blocking(move || jlpt_wordlists_version(&config.wordlists_dir)).await??;
+    Ok(Json(json!({
+        "sudachi": state.dictionary_version,
+        "jlpt": jlpt,
+    })))
 }
 
 async fn read_wordlists(state: &AppState) -> Result<Wordlists, Error> {
